@@ -117,6 +117,7 @@ fn spawn_session_loop(
         let mut fragmenter = MediaFragmenter::new();
         let mut reassembler = MediaReassembler::new();
 
+        // Keepalive/re-handshake resilience: allow host to accept a new handshake or data cleanly
         loop {
             tokio::select! {
                 maybe_cmd = rx.recv() => {

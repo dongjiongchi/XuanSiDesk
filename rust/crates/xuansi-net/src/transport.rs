@@ -56,8 +56,8 @@ impl EncryptedUdpSession {
         })
     }
 
-    /// Controller side: sends X25519 public key to `peer_addr`, receives host's public key,
-    /// and establishes an authenticated E2EE ChaCha20-Poly1305 session.
+    /// Controller side: sends X25519 public key to `peer_addr` with automatic retry (every 300ms up to 10s),
+    /// receives host's public key, and establishes an authenticated E2EE ChaCha20-Poly1305 session.
     pub async fn connect(
         peer_addr: SocketAddr,
         identity: &DeviceIdentity,
@@ -73,17 +73,29 @@ impl EncryptedUdpSession {
         let mut hello = [0u8; 36];
         hello[..4].copy_from_slice(HANDSHAKE_MAGIC);
         hello[4..36].copy_from_slice(identity.x25519_public_key().as_bytes());
-        socket.send_to(&hello, peer_addr).await?;
 
         let mut buf = [0u8; 1500];
-        let (len, _) = socket.recv_from(&mut buf).await?;
-        if len < 36 || &buf[..4] != HANDSHAKE_MAGIC {
-            return Err(TransportError::InvalidHandshake);
-        }
-        let mut peer_key_bytes = [0u8; 32];
-        peer_key_bytes.copy_from_slice(&buf[4..36]);
-        let peer_pub = X25519PublicKey::from(peer_key_bytes);
+        let mut peer_pub_opt: Option<X25519PublicKey> = None;
 
+        for _ in 0..33 {
+            socket.send_to(&hello, peer_addr).await?;
+            match tokio::time::timeout(
+                std::time::Duration::from_millis(300),
+                socket.recv_from(&mut buf),
+            )
+            .await
+            {
+                Ok(Ok((len, _))) if len >= 36 && &buf[..4] == HANDSHAKE_MAGIC => {
+                    let mut peer_key_bytes = [0u8; 32];
+                    peer_key_bytes.copy_from_slice(&buf[4..36]);
+                    peer_pub_opt = Some(X25519PublicKey::from(peer_key_bytes));
+                    break;
+                }
+                _ => continue,
+            }
+        }
+
+        let peer_pub = peer_pub_opt.ok_or(TransportError::InvalidHandshake)?;
         let cipher = identity.derive_session_cipher(&peer_pub, session_salt);
         Ok(Self {
             socket,

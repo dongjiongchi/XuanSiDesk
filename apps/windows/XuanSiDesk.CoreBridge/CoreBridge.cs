@@ -102,6 +102,18 @@ internal static partial class NativeMethods
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool xuansi_session_send_video_frame(
+        IntPtr session,
+        byte codec,
+        [MarshalAs(UnmanagedType.I1)] bool isKeyframe,
+        ulong timestampUs,
+        byte[] data,
+        nuint len,
+        [MarshalAs(UnmanagedType.I1)] bool enableFec
+    );
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool xuansi_session_send_control_json(
         IntPtr session,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string jsonUtf8
@@ -109,6 +121,92 @@ internal static partial class NativeMethods
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void xuansi_session_close(IntPtr session);
+}
+
+/// <summary>
+/// Safe managed C# wrapper around a live E2EE Rust UDP session (Host or Controller).
+/// Pins callback delegates for the lifetime of the session so native Rust threads can invoke safely.
+/// </summary>
+public sealed class LiveSessionClient : IDisposable
+{
+    private IntPtr _session = IntPtr.Zero;
+    private readonly NativeMethods.VideoFrameCallback _videoCb;
+    private readonly NativeMethods.ControlJsonCallback _controlCb;
+    private readonly NativeMethods.StateCallback _stateCb;
+
+    public event Action<byte, bool, ulong, byte[]>? VideoFrameReceived;
+    public event Action<string>? ControlJsonReceived;
+    public event Action<string>? StateChanged;
+
+    public LiveSessionClient()
+    {
+        _videoCb = OnNativeVideo;
+        _controlCb = OnNativeControl;
+        _stateCb = OnNativeState;
+    }
+
+    public void StartHostListener(string bindAddr = "0.0.0.0:21118")
+    {
+        Close();
+        _session = NativeMethods.xuansi_host_listen_direct(bindAddr, IntPtr.Zero, _videoCb, _controlCb, _stateCb);
+    }
+
+    public void ConnectDirect(string peerAddr)
+    {
+        Close();
+        _session = NativeMethods.xuansi_controller_connect_direct(peerAddr, IntPtr.Zero, _videoCb, _controlCb, _stateCb);
+    }
+
+    public bool SendVideoFrame(byte codec, bool isKeyframe, ulong timestampUs, byte[] data, bool enableFec = true)
+    {
+        if (_session == IntPtr.Zero || data.Length == 0) return false;
+        return NativeMethods.xuansi_session_send_video_frame(
+            _session, codec, isKeyframe, timestampUs, data, (nuint)data.Length, enableFec
+        );
+    }
+
+    public bool SendControlJson(string json)
+    {
+        if (_session == IntPtr.Zero) return false;
+        return NativeMethods.xuansi_session_send_control_json(_session, json);
+    }
+
+    public void Close()
+    {
+        if (_session != IntPtr.Zero)
+        {
+            NativeMethods.xuansi_session_close(_session);
+            _session = IntPtr.Zero;
+        }
+    }
+
+    private void OnNativeVideo(IntPtr userData, byte codec, bool isKeyframe, ulong timestampUs, IntPtr dataPtr, nuint len)
+    {
+        if (dataPtr == IntPtr.Zero || len == 0) return;
+        var bytes = new byte[(int)len];
+        Marshal.Copy(dataPtr, bytes, 0, bytes.Length);
+        VideoFrameReceived?.Invoke(codec, isKeyframe, timestampUs, bytes);
+    }
+
+    private void OnNativeControl(IntPtr userData, IntPtr jsonPtr)
+    {
+        if (jsonPtr == IntPtr.Zero) return;
+        var json = Marshal.PtrToStringUTF8(jsonPtr);
+        if (!string.IsNullOrEmpty(json)) ControlJsonReceived?.Invoke(json);
+    }
+
+    private void OnNativeState(IntPtr userData, IntPtr statePtr)
+    {
+        if (statePtr == IntPtr.Zero) return;
+        var state = Marshal.PtrToStringUTF8(statePtr);
+        if (!string.IsNullOrEmpty(state)) StateChanged?.Invoke(state);
+    }
+
+    public void Dispose()
+    {
+        Close();
+        GC.SuppressFinalize(this);
+    }
 }
 
 /// <summary>

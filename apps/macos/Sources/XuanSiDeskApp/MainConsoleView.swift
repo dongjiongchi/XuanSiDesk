@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import CoreImage
 import CryptoKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -22,6 +23,20 @@ enum SidebarTab: String, CaseIterable, Identifiable {
         case .files: return "folder.badge.gearshape"
         case .security: return "lock.shield.fill"
         }
+    }
+}
+
+private final class FramePacer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lastTime: CFAbsoluteTime = 0
+
+    func shouldEmit(minInterval: CFAbsoluteTime) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = CFAbsoluteTimeGetCurrent()
+        guard now - lastTime >= minInterval else { return false }
+        lastTime = now
+        return true
     }
 }
 
@@ -55,6 +70,8 @@ final class AppViewModel: ObservableObject {
     @Published var activeSessionLabel: String = ""
     @Published var sessionStateText: String = "未连接"
     @Published var isHostListening: Bool = false
+    @Published var latestRemoteImage: NSImage?
+    @Published var receivedFrameCount: Int = 0
     @Published var copiedToast: Bool = false
     @Published var hasScreenRecordingPermission: Bool = false
     @Published var hasAccessibilityPermission: Bool = false
@@ -209,18 +226,25 @@ final class AppViewModel: ObservableObject {
 
     private func startHostCaptureAndEncode(displayID: CGDirectDisplayID?, width: Int32, height: Int32, fps: Double) {
         guard let hostSession else { return }
-        let encoder = HardwareVideoEncoder(
-            width: width,
-            height: height,
-            fps: fps,
-            useHEVC: !preferredCodec.contains("H.264")
-        ) { [weak hostSession] encodedData, isKeyframe, tsUs in
-            hostSession?.sendVideoFrame(codec: 2, isKeyframe: isKeyframe, timestampUs: tsUs, data: encodedData, enableFEC: true)
-        }
-        self.hardwareEncoder = encoder
+        let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let pacer = FramePacer()
 
-        let capture = ScreenCapturePipeline { [weak encoder] pixelBuffer, tsUs in
-            encoder?.encode(pixelBuffer: pixelBuffer, timestampUs: tsUs)
+        let capture = ScreenCapturePipeline { [weak hostSession] pixelBuffer, tsUs in
+            // Cap universal cross-platform JPEG stream to ~30 FPS (~33ms) for ultra-smooth Mac <-> Windows delivery
+            guard pacer.shouldEmit(minInterval: 0.032) else { return }
+
+            let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+            let maxW: CGFloat = 1280
+            let scale = min(1.0, maxW / max(ciImage.extent.width, 1))
+            let scaled = scale < 0.99 ? ciImage.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) : ciImage
+            if let jpegData = ciContext.jpegRepresentation(
+                of: scaled,
+                colorSpace: colorSpace,
+                options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.65]
+            ) {
+                hostSession?.sendVideoFrame(codec: 10, isKeyframe: true, timestampUs: tsUs, data: jpegData, enableFEC: true)
+            }
         }
         self.capturePipeline = capture
         Task {
@@ -228,7 +252,7 @@ final class AppViewModel: ObservableObject {
                 targetDisplayID: displayID,
                 width: Int(width),
                 height: Int(height),
-                fps: fps
+                fps: min(fps, 60.0)
             )
         }
     }
@@ -240,6 +264,8 @@ final class AppViewModel: ObservableObject {
         let modeLabel = parsed.kind == "device_id" ? "P2P 打洞" : "IP 直连"
         activeSessionLabel = "\(modeLabel) · \(value)"
         sessionStateText = "握手中"
+        latestRemoteImage = nil
+        receivedFrameCount = 0
 
         let store = self.frameStore
         let decoder = HardwareVideoDecoder { pixelBuffer in
@@ -248,8 +274,17 @@ final class AppViewModel: ObservableObject {
         self.hardwareDecoder = decoder
 
         let bridge = LiveSessionBridge(
-            onVideoFrame: { [weak decoder] codec, _, _, data in
-                decoder?.decodeAnnexB(data: data, isHEVC: codec == 2)
+            onVideoFrame: { [weak self, weak decoder] codec, _, _, data in
+                if codec == 10 {
+                    if let img = NSImage(data: data) {
+                        Task { @MainActor in
+                            self?.latestRemoteImage = img
+                            self?.receivedFrameCount += 1
+                        }
+                    }
+                } else {
+                    decoder?.decodeAnnexB(data: data, isHEVC: codec == 2)
+                }
             },
             onControlJSON: { json in
                 InputAndClipboardManager.handleIncomingControlJSON(json, targetDisplayID: nil)
@@ -262,6 +297,8 @@ final class AppViewModel: ObservableObject {
         )
         if parsed.kind == "direct_ip" {
             bridge.connectDirect(peerAddr: value)
+        } else {
+            sessionStateText = "提示: 跨端直连请先输入对方局域网 IP (如 192.168.x.x)"
         }
         addressBook.addOrUpdate(alias: value, target: value)
         self.controllerSession = bridge
@@ -812,8 +849,33 @@ struct RemoteSessionPreviewView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            MetalVideoView(frameStore: vm.frameStore) { action, x, y, pressed in
-                vm.sendMouseEvent(action: action, x: x, y: y, pressed: pressed)
+            ZStack {
+                MetalVideoView(frameStore: vm.frameStore) { action, x, y, pressed in
+                    vm.sendMouseEvent(action: action, x: x, y: y, pressed: pressed)
+                }
+                if let remoteImg = vm.latestRemoteImage {
+                    GeometryReader { geo in
+                        Image(nsImage: remoteImg)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .contentShape(Rectangle())
+                            .gesture(
+                                DragGesture(minimumDistance: 0)
+                                    .onChanged { value in
+                                        let nx = max(0, min(1, value.location.x / max(geo.size.width, 1)))
+                                        let ny = max(0, min(1, value.location.y / max(geo.size.height, 1)))
+                                        vm.sendMouseEvent(action: "move", x: nx, y: ny, pressed: false)
+                                    }
+                                    .onEnded { value in
+                                        let nx = max(0, min(1, value.location.x / max(geo.size.width, 1)))
+                                        let ny = max(0, min(1, value.location.y / max(geo.size.height, 1)))
+                                        vm.sendMouseEvent(action: "left", x: nx, y: ny, pressed: true)
+                                        vm.sendMouseEvent(action: "left", x: nx, y: ny, pressed: false)
+                                    }
+                            )
+                    }
+                }
             }
             .ignoresSafeArea()
 

@@ -27,6 +27,8 @@ public sealed partial class MainWindow : Window
 
     private ResolvedVirtualDisplayDto? _lastResolvedSpec;
     private bool _isHostListening;
+    private LiveSessionClient? _hostSession;
+    private WindowsScreenCaptureAndInput? _hostCapture;
 
     public MainWindow()
     {
@@ -123,13 +125,52 @@ public sealed partial class MainWindow : Window
 
     private void OnToggleHostListenClick(object sender, RoutedEventArgs e)
     {
-        _isHostListening = !_isHostListening;
-        HostListenButton.Content = _isHostListening ? "停止被控监听" : "开启被控监听 (:21118)";
-        SessionInfoBar.Severity = _isHostListening ? InfoBarSeverity.Success : InfoBarSeverity.Informational;
-        SessionInfoBar.Title = _isHostListening ? "被控端已就绪" : "已停止被控监听";
-        SessionInfoBar.Message = _isHostListening
-            ? "正在监听 0.0.0.0:21118 (X25519 + ChaCha20-Poly1305 端到端加密直连)"
-            : "不再接收外部直连会话。";
+        if (_isHostListening)
+        {
+            _hostCapture?.Stop();
+            _hostCapture?.Dispose();
+            _hostCapture = null;
+            _hostSession?.Dispose();
+            _hostSession = null;
+            _isHostListening = false;
+            HostListenButton.Content = "开启被控监听 (:21118)";
+            SessionInfoBar.Severity = InfoBarSeverity.Informational;
+            SessionInfoBar.Title = "已停止被控监听";
+            SessionInfoBar.Message = "不再接收外部直连会话。";
+            SessionInfoBar.IsOpen = true;
+            return;
+        }
+
+        var host = new LiveSessionClient();
+        var capture = new WindowsScreenCaptureAndInput();
+        host.ControlJsonReceived += WindowsScreenCaptureAndInput.InjectControlJson;
+        host.StateChanged += state =>
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (state == "connected")
+                {
+                    SessionInfoBar.Severity = InfoBarSeverity.Success;
+                    SessionInfoBar.Title = "远端主控已接入";
+                    SessionInfoBar.Message = "E2EE 加密直连已建立，正在实时推流本机画面并接收键鼠操控。";
+                    SessionInfoBar.IsOpen = true;
+                    capture.StartStreaming((jpeg, tsUs) =>
+                    {
+                        host.SendVideoFrame(10, true, tsUs, jpeg, true);
+                    });
+                }
+            });
+        };
+
+        host.StartHostListener("0.0.0.0:21118");
+        _hostSession = host;
+        _hostCapture = capture;
+        _isHostListening = true;
+
+        HostListenButton.Content = "停止被控监听";
+        SessionInfoBar.Severity = InfoBarSeverity.Success;
+        SessionInfoBar.Title = "被控端已就绪";
+        SessionInfoBar.Message = "正在监听 UDP 0.0.0.0:21118 (E2EE 直连，请确保 Windows 防火墙允许 21118/UDP)";
         SessionInfoBar.IsOpen = true;
     }
 
@@ -156,10 +197,23 @@ public sealed partial class MainWindow : Window
         if (!parsed.Ok || string.IsNullOrEmpty(parsed.Value)) return;
 
         SaveDeviceIfNew(parsed.Value, parsed.Value);
-        SessionInfoBar.Severity = InfoBarSeverity.Informational;
-        SessionInfoBar.Title = "正在建立端到端加密会话";
-        SessionInfoBar.Message = $"目标: {parsed.Value} · 路由: {(parsed.Kind == "device_id" ? "阿里云信令 P2P 打洞" : "IP 直连")} · 自适应虚拟屏: {(AutoVirtualDisplayCheck.IsChecked == true ? "开启" : "关闭")}";
-        SessionInfoBar.IsOpen = true;
+
+        if (parsed.Kind == "direct_ip")
+        {
+            var viewer = new RemoteSessionWindow(parsed.Value);
+            viewer.Activate();
+            SessionInfoBar.Severity = InfoBarSeverity.Success;
+            SessionInfoBar.Title = "已打开远程控制视口";
+            SessionInfoBar.Message = $"正在通过 E2EE UDP 直连 {parsed.Value} ...";
+            SessionInfoBar.IsOpen = true;
+        }
+        else
+        {
+            SessionInfoBar.Severity = InfoBarSeverity.Warning;
+            SessionInfoBar.Title = "跨端直连提示";
+            SessionInfoBar.Message = $"当前版本跨端直连请先输入对方局域网 IP（如 192.168.x.x）并确保对方已点击「开启被控监听 (:21118)」。";
+            SessionInfoBar.IsOpen = true;
+        }
     }
 
     private void OnAddDeviceClick(object sender, RoutedEventArgs e)
