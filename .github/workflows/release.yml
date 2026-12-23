@@ -51,13 +51,9 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: gradle/actions/setup-gradle@v4
         with:
-          targets: aarch64-linux-android
-      - name: Install protoc, cargo-ndk & Gradle
-        run: |
-          sudo apt-get update && sudo apt-get install -y protobuf-compiler gradle
-          cargo install cargo-ndk
+          gradle-version: '8.10.2'
       - name: Build Android APK
         run: ./scripts/package_android_apk.sh
       - uses: actions/upload-artifact@v4

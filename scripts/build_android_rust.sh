@@ -1,4 +1,4 @@
-#!/usr/bin/env zsh
+#!/usr/bin/env bash
 set -euo pipefail
 
 # Cross-compiles xuansi-core into Android arm64-v8a libxuansi_core.so using cargo-ndk.

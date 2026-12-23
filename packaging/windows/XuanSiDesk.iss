@@ -5,12 +5,12 @@
 #define MyAppExeName "XuanSiDesk.App.exe"
 
 [Setup]
-AppId={{8D6B2A14-3F4E-4C12-9B8A-1234XUANSI01}
+AppId={{8D6B2A14-3F4E-4C12-9B8A-1234567890AB}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 DefaultDirName={autopf}\XuanSiDesk
-DefaultGroupName=悬丝桌面
+DefaultGroupName=XuanSiDesk
 AllowNoIcons=yes
 OutputDir=..\..\BuildArtifacts
 OutputBaseFilename=XuanSiDesk-{#MyAppVersion}-Windows-x64-Setup
@@ -22,7 +22,6 @@ ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
 
 [Languages]
-Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
