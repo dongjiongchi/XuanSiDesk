@@ -8,9 +8,14 @@ license.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 dashmap.workspace = true
+futures-util = "0.3"
 prost.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+xuansi-proto = { path = "../xuansi-proto" }
+
+[dev-dependencies]
+tokio-tungstenite = "0.24"

@@ -7,3 +7,6 @@ license.workspace = true
 [dependencies]
 serde.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
+x25519-dalek.workspace = true
+xuansi-crypto = { path = "../xuansi-crypto" }
