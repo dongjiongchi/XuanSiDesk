@@ -7,14 +7,18 @@ struct XuanSiDeskApp: App {
     var body: some Scene {
         WindowGroup("悬丝桌面") {
             MainConsoleView(vm: viewModel)
-                .frame(minWidth: 820, minHeight: 540)
+                .frame(minWidth: 960, minHeight: 620)
         }
-        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1120, height: 720)
+        .windowToolbarStyle(.unified)
 
         MenuBarExtra("悬丝桌面", systemImage: "display.2") {
             VStack(alignment: .leading, spacing: 8) {
                 Text("本机 ID: \(viewModel.core.formattedDeviceID)")
                     .font(.system(.body, design: .monospaced))
+                Text(viewModel.serverHealthStatus)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 Button("复制设备 ID") {
                     viewModel.copyDeviceID()
                 }

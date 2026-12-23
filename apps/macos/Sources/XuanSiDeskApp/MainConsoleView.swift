@@ -1,24 +1,36 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import CryptoKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum SidebarTab: String, CaseIterable, Identifiable {
     case connect = "快速连接"
     case devices = "我的设备"
     case virtualDisplay = "虚拟屏引擎"
-    case security = "权限与安全"
+    case files = "文件传输"
+    case security = "安全与设置"
 
     var id: String { rawValue }
 
     var systemImage: String {
         switch self {
-        case .connect: return "bolt.horizontal.circle"
+        case .connect: return "bolt.horizontal.circle.fill"
         case .devices: return "desktopcomputer"
         case .virtualDisplay: return "display.2"
-        case .security: return "lock.shield"
+        case .files: return "folder.badge.gearshape"
+        case .security: return "lock.shield.fill"
         }
     }
+}
+
+struct FileQueueItem: Identifiable, Sendable {
+    let id = UUID()
+    let fileName: String
+    let sizeBytes: Int64
+    let sha256Prefix: String
+    let status: String
 }
 
 @MainActor
@@ -31,8 +43,12 @@ final class AppViewModel: ObservableObject {
     @Published var selectedTab: SidebarTab = .connect
     @Published var targetInput: String = ""
     @Published var parsedTarget: ParsedTargetResult?
-    @Published var serverAddress: String = "ws://127.0.0.1:21116/ws"
+    @Published var serverAddress: String = "ws://121.199.39.203:21116/ws"
+    @Published var serverHealthStatus: String = "检测中..."
+    @Published var serverOnline: Bool = false
     @Published var autoVirtualDisplay: Bool = true
+    @Published var preferredCodec: String = "HEVC (10-bit)"
+    @Published var targetMaxFPS: Int = 144
     @Published var probedDisplay: DisplayCapabilityInputDTO
     @Published var resolvedVirtualDisplay: ResolvedVirtualDisplayDTO?
     @Published var isSessionPresented: Bool = false
@@ -42,6 +58,11 @@ final class AppViewModel: ObservableObject {
     @Published var copiedToast: Bool = false
     @Published var hasScreenRecordingPermission: Bool = false
     @Published var hasAccessibilityPermission: Bool = false
+    @Published var showAddDeviceSheet: Bool = false
+    @Published var newDeviceAlias: String = ""
+    @Published var newDeviceTarget: String = ""
+    @Published var newDevicePlatform: String = "macOS"
+    @Published var fileQueue: [FileQueueItem] = []
 
     let frameStore = FrameSurfaceStore()
     private var controllerSession: LiveSessionBridge?
@@ -55,6 +76,40 @@ final class AppViewModel: ObservableObject {
         self.probedDisplay = probed
         self.resolvedVirtualDisplay = core.resolveBestVirtualDisplay(for: probed)
         refreshPermissions()
+        Task { await checkServerHealth() }
+    }
+
+    func checkServerHealth() async {
+        serverHealthStatus = "探测中..."
+        let healthURLString = serverAddress
+            .replacingOccurrences(of: "wss://", with: "https://")
+            .replacingOccurrences(of: "ws://", with: "http://")
+            .replacingOccurrences(of: "/ws", with: "/health")
+
+        guard let url = URL(string: healthURLString) else {
+            serverOnline = false
+            serverHealthStatus = "服务器地址格式无效"
+            return
+        }
+
+        let start = Date()
+        do {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 5
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let ms = Int(Date().timeIntervalSince(start) * 1000)
+            if let http = resp as? HTTPURLResponse, http.statusCode == 200,
+               let text = String(data: data, encoding: .utf8), text.contains("ok") {
+                serverOnline = true
+                serverHealthStatus = "信令集群在线 · \(ms)ms"
+            } else {
+                serverOnline = false
+                serverHealthStatus = "服务器响应异常"
+            }
+        } catch {
+            serverOnline = false
+            serverHealthStatus = "离线 (\(error.localizedDescription))"
+        }
     }
 
     func updateTargetInput(_ text: String) {
@@ -85,6 +140,37 @@ final class AppViewModel: ObservableObject {
         hasAccessibilityPermission = AXIsProcessTrusted()
     }
 
+    func addManualDevice() {
+        addressBook.addOrUpdate(alias: newDeviceAlias, target: newDeviceTarget, platform: newDevicePlatform)
+        newDeviceAlias = ""
+        newDeviceTarget = ""
+        showAddDeviceSheet = false
+    }
+
+    func pickFilesForTransfer() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK else { return }
+
+        for url in panel.urls {
+            if let data = try? Data(contentsOf: url, options: .mappedIfSafe) {
+                let digest = SHA256.hash(data: data)
+                let hexPrefix = digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+                fileQueue.insert(
+                    FileQueueItem(
+                        fileName: url.lastPathComponent,
+                        sizeBytes: Int64(data.count),
+                        sha256Prefix: hexPrefix,
+                        status: "已校验 SHA-256 · 就绪"
+                    ),
+                    at: 0
+                )
+            }
+        }
+    }
+
     func toggleHostListener() {
         if isHostListening {
             capturePipeline?.stop()
@@ -100,7 +186,7 @@ final class AppViewModel: ObservableObject {
         let spec = resolvedVirtualDisplay
         let width = Int32(spec?.physical_width ?? 1920)
         let height = Int32(spec?.physical_height ?? 1080)
-        let fps = spec?.refresh_rate ?? 60.0
+        let fps = min(spec?.refresh_rate ?? 60.0, Double(targetMaxFPS))
 
         let bridge = LiveSessionBridge(
             onVideoFrame: { _, _, _, _ in },
@@ -127,7 +213,7 @@ final class AppViewModel: ObservableObject {
             width: width,
             height: height,
             fps: fps,
-            useHEVC: true
+            useHEVC: !preferredCodec.contains("H.264")
         ) { [weak hostSession] encodedData, isKeyframe, tsUs in
             hostSession?.sendVideoFrame(codec: 2, isKeyframe: isKeyframe, timestampUs: tsUs, data: encodedData, enableFEC: true)
         }
@@ -215,25 +301,19 @@ struct MainConsoleView: View {
         NavigationSplitView {
             List(SidebarTab.allCases, selection: $vm.selectedTab) { tab in
                 Label(tab.rawValue, systemImage: tab.systemImage)
+                    .font(.body.weight(.medium))
+                    .padding(.vertical, 4)
                     .tag(tab)
             }
-            .navigationSplitViewColumnWidth(min: 180, ideal: 210)
+            .navigationSplitViewColumnWidth(min: 196, ideal: 220)
             .listStyle(.sidebar)
         } detail: {
             ZStack {
-                LinearGradient(
-                    colors: [
-                        Color.accentColor.opacity(0.14),
-                        Color.cyan.opacity(0.06),
-                        Color.clear
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                .ignoresSafeArea()
+                LiquidGlassAmbientBackdrop()
 
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 22) {
+                        topStatusBar
                         switch vm.selectedTab {
                         case .connect:
                             connectWorkspace
@@ -241,6 +321,8 @@ struct MainConsoleView: View {
                             devicesWorkspace
                         case .virtualDisplay:
                             virtualDisplayWorkspace
+                        case .files:
+                            filesWorkspace
                         case .security:
                             securityWorkspace
                         }
@@ -251,76 +333,116 @@ struct MainConsoleView: View {
         }
         .sheet(isPresented: $vm.isSessionPresented) {
             RemoteSessionPreviewView(vm: vm)
-                .frame(minWidth: 960, minHeight: 600)
+                .frame(minWidth: 1024, minHeight: 640)
+        }
+        .sheet(isPresented: $vm.showAddDeviceSheet) {
+            addDeviceSheet
+        }
+    }
+
+    private var topStatusBar: some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("悬丝桌面")
+                    .font(.system(size: 28, weight: .bold, design: .rounded))
+                Text("端到端加密 · 默认 P2P 打洞 · 自适应 4K @ 144Hz 虚拟屏")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            LiquidGlassGroup(spacing: 10) {
+                HStack(spacing: 10) {
+                    Button {
+                        Task { await vm.checkServerHealth() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(vm.serverOnline ? .green : .orange)
+                                .frame(width: 8, height: 8)
+                            Text(vm.serverHealthStatus)
+                                .font(.caption.monospacedDigit())
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.plain)
+                    .xuansiGlassCapsule()
+
+                    HStack(spacing: 6) {
+                        Image(systemName: "lock.shield.fill")
+                            .foregroundStyle(.cyan)
+                            .font(.caption)
+                        Text("E2EE · ABI v\(vm.core.abiVersion)")
+                            .font(.caption.monospacedDigit())
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .xuansiGlassCapsule(interactive: false)
+                }
+            }
         }
     }
 
     private var connectWorkspace: some View {
         VStack(alignment: .leading, spacing: 20) {
-            // Header
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("悬丝桌面")
-                        .font(.system(size: 28, weight: .bold, design: .rounded))
-                    Text("端到端加密 · 默认 P2P 打洞 · 最高 4K @ 144Hz")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(.green)
-                        .frame(width: 8, height: 8)
-                    Text("Rust 核心 ABI v\(vm.core.abiVersion) 就绪")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .xuansiGlassCapsule()
-            }
+            LiquidGlassGroup(spacing: 18) {
+                HStack(alignment: .top, spacing: 18) {
+                    // Local Device Identity Card
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack {
+                            Label("本机设备 ID", systemImage: "laptopcomputer")
+                                .font(.headline)
+                            Spacer()
+                            if vm.isHostListening {
+                                Label("被控监听中", systemImage: "antenna.radiowaves.left.and.right")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.green)
+                            }
+                        }
 
-            // Local Device Card + Smart Connect Card
-            HStack(alignment: .top, spacing: 18) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Label("本机设备 ID", systemImage: "laptopcomputer")
-                        .font(.headline)
-                    Text(vm.core.formattedDeviceID)
-                        .font(.system(size: 32, weight: .semibold, design: .monospaced))
-                        .textSelection(.enabled)
-                    HStack {
-                        Button(vm.copiedToast ? "已复制" : "复制 ID") {
-                            vm.copyDeviceID()
+                        Text(vm.core.formattedDeviceID)
+                            .font(.system(size: 34, weight: .bold, design: .monospaced))
+                            .textSelection(.enabled)
+
+                        Text("Ed25519 公钥派生 · X25519 + ChaCha20-Poly1305 端到端加密")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        HStack(spacing: 10) {
+                            Button(vm.copiedToast ? "已复制 ID" : "复制设备 ID") {
+                                vm.copyDeviceID()
+                            }
+                            .xuansiGlassProminentButton()
+
+                            Button(vm.isHostListening ? "停止被控监听" : "开启被控监听 (:21118)") {
+                                vm.toggleHostListener()
+                            }
+                            .xuansiGlassButton()
                         }
-                        .buttonStyle(.borderedProminent)
-                        Button(vm.isHostListening ? "停止被控监听" : "开启被控监听 (:21118)") {
-                            vm.toggleHostListener()
-                        }
-                        .buttonStyle(.bordered)
                     }
-                }
-                .padding(20)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .xuansiGlassCard()
+                    .padding(22)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .xuansiGlassCard(interactive: true)
 
-                VStack(alignment: .leading, spacing: 12) {
-                    Label("连接远程设备", systemImage: "arrow.triangle.branch")
-                        .font(.headline)
-                    TextField(
-                        "输入 9 位设备 ID 或 IP 地址 (如 192.168.1.50)",
-                        text: Binding(
-                            get: { vm.targetInput },
-                            set: { vm.updateTargetInput($0) }
+                    // Smart Connect Card
+                    VStack(alignment: .leading, spacing: 14) {
+                        Label("连接远程设备", systemImage: "arrow.triangle.branch")
+                            .font(.headline)
+
+                        TextField(
+                            "输入 9 位设备 ID 或 IP 地址 (如 192.168.1.50)",
+                            text: Binding(
+                                get: { vm.targetInput },
+                                set: { vm.updateTargetInput($0) }
+                            )
                         )
-                    )
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(.body, design: .monospaced))
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(.title3, design: .monospaced))
 
-                    HStack {
                         if let parsed = vm.parsedTarget {
                             if parsed.ok {
-                                let badge = parsed.kind == "device_id" ? "ID 服务器打洞直连" : "IP 零服务器直连"
-                                Label("\(badge): \(parsed.value ?? "")", systemImage: "checkmark.circle.fill")
+                                let badge = parsed.kind == "device_id" ? "ID 服务器打洞直连" : "IP 零服务器加密直连"
+                                Label("\(badge) → \(parsed.value ?? "")", systemImage: "checkmark.circle.fill")
                                     .font(.caption)
                                     .foregroundStyle(.green)
                             } else {
@@ -329,46 +451,85 @@ struct MainConsoleView: View {
                                     .foregroundStyle(.orange)
                             }
                         } else {
-                            Toggle("自动匹配最佳虚拟屏", isOn: $vm.autoVirtualDisplay)
+                            Text("支持 9 位设备 ID（经阿里云信令默认 P2P 打洞）或 IPv4/IPv6 直连")
                                 .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
-                        Spacer()
-                        Button("立即连接") {
-                            vm.startSession()
+
+                        HStack {
+                            Toggle("自动匹配最佳虚拟屏", isOn: $vm.autoVirtualDisplay)
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                            Spacer()
+                            Button("立即连接") {
+                                vm.startSession()
+                            }
+                            .xuansiGlassProminentButton()
+                            .disabled(!(vm.parsedTarget?.ok ?? false))
                         }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(!(vm.parsedTarget?.ok ?? false))
                     }
+                    .padding(22)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .xuansiGlassCard(interactive: true)
                 }
-                .padding(20)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .xuansiGlassCard()
+            }
+
+            // Quick Virtual Display Summary Strip
+            if let resolved = vm.resolvedVirtualDisplay {
+                HStack(spacing: 16) {
+                    Image(systemName: "sparkles.tv.fill")
+                        .font(.title2)
+                        .foregroundStyle(.cyan)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("自适应虚拟屏引擎已就绪")
+                            .font(.headline)
+                        Text("已嗅探主控物理屏 → 最佳虚拟屏 \(resolved.physical_width)×\(resolved.physical_height) @ \(Int(resolved.refresh_rate))Hz · \(resolved.negotiated_codec) · \(resolved.color_space)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("管理虚拟屏") {
+                        vm.selectedTab = .virtualDisplay
+                    }
+                    .xuansiGlassButton()
+                }
+                .padding(18)
+                .xuansiGlassCard(cornerRadius: 18)
             }
         }
     }
 
     private var devicesWorkspace: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text("我的设备通讯录")
-                .font(.title2.bold())
+            HStack {
+                Text("我的设备通讯录")
+                    .font(.title2.bold())
+                Spacer()
+                Button {
+                    vm.showAddDeviceSheet = true
+                } label: {
+                    Label("添加设备", systemImage: "plus")
+                }
+                .xuansiGlassProminentButton()
+            }
 
             if vm.addressBook.devices.isEmpty {
-                VStack(spacing: 10) {
+                VStack(spacing: 12) {
                     Image(systemName: "desktopcomputer")
-                        .font(.system(size: 36))
+                        .font(.system(size: 40))
                         .foregroundStyle(.secondary)
                     Text("暂无已保存设备")
                         .font(.headline)
-                    Text("发起连接后设备将自动保存至本地通讯录，支持一键收藏与快速重连。")
+                    Text("点击右上角“添加设备”或在首页发起连接后自动保存，支持星标收藏与一键直连。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(32)
+                .padding(36)
                 .xuansiGlassCard()
             } else {
                 ForEach(vm.addressBook.devices) { device in
-                    HStack {
+                    HStack(spacing: 14) {
                         Button {
                             vm.addressBook.toggleFavorite(id: device.id)
                         } label: {
@@ -377,7 +538,7 @@ struct MainConsoleView: View {
                         }
                         .buttonStyle(.plain)
 
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: 3) {
                             Text(device.alias)
                                 .font(.headline)
                             Text("\(device.platform) · \(device.target)")
@@ -389,7 +550,7 @@ struct MainConsoleView: View {
                             vm.updateTargetInput(device.target)
                             vm.startSession()
                         }
-                        .buttonStyle(.borderedProminent)
+                        .xuansiGlassProminentButton()
                         .controlSize(.small)
 
                         Button(role: .destructive) {
@@ -397,11 +558,11 @@ struct MainConsoleView: View {
                         } label: {
                             Image(systemName: "trash")
                         }
-                        .buttonStyle(.bordered)
+                        .xuansiGlassButton()
                         .controlSize(.small)
                     }
                     .padding(16)
-                    .xuansiGlassCard(cornerRadius: 16)
+                    .xuansiGlassCard(cornerRadius: 18, interactive: true)
                 }
             }
         }
@@ -411,20 +572,21 @@ struct MainConsoleView: View {
         VStack(alignment: .leading, spacing: 18) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("自适应虚拟屏引擎")
+                    Text("自适应虚拟屏引擎 (CGVirtualDisplay)")
                         .font(.title2.bold())
-                    Text("自动识别本机主控显示器参数，经由 Rust 核心协商最佳虚拟显示器（集成 VControlScreen CoreGraphics 方案）")
+                    Text("继承自 VControlScreen 方案：自动预留 2× HiDPI 帧缓冲、精准默认模式与色域原色点")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("重新嗅探显示器") {
+                Button("重新嗅探本机显示器") {
                     vm.refreshDisplayProbe()
                 }
+                .xuansiGlassButton()
             }
 
             HStack(alignment: .top, spacing: 18) {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 10) {
                     Label("主控端物理屏参数", systemImage: "display")
                         .font(.headline)
                     Divider()
@@ -432,16 +594,17 @@ struct MainConsoleView: View {
                     specRow("逻辑分辨率", "\(vm.probedDisplay.logical_width) × \(vm.probedDisplay.logical_height)")
                     specRow("缩放 / HiDPI", String(format: "%.1fx (%@)", vm.probedDisplay.scale_factor, vm.probedDisplay.is_hidpi ? "开启" : "关闭"))
                     specRow("最大刷新率", String(format: "%.0f Hz", vm.probedDisplay.max_refresh_rate))
+                    specRow("物理尺寸 / PPI", String(format: "%.0f×%.0f mm / %d PPI", vm.probedDisplay.physical_width_mm, vm.probedDisplay.physical_height_mm, vm.probedDisplay.ppi))
                     specRow("色域 / HDR", "\(vm.probedDisplay.color_space) / \(vm.probedDisplay.hdr_supported ? "HDR" : "SDR")")
-                    specRow("硬解能力", "\(vm.probedDisplay.supports_av1 ? "AV1 + " : "")\(vm.probedDisplay.supports_hevc ? "HEVC + " : "")H.264")
+                    specRow("硬件解码能力", "\(vm.probedDisplay.supports_av1 ? "AV1 + " : "")\(vm.probedDisplay.supports_hevc ? "HEVC + " : "")H.264")
                 }
-                .padding(20)
+                .padding(22)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .xuansiGlassCard()
 
                 if let resolved = vm.resolvedVirtualDisplay {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label("协商最佳虚拟屏规格", systemImage: "sparkles.tv")
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label("Rust 核心协商最佳虚拟屏", systemImage: "sparkles.tv")
                             .font(.headline)
                         Divider()
                         specRow("虚拟屏物理像素", "\(resolved.physical_width) × \(resolved.physical_height)")
@@ -449,26 +612,24 @@ struct MainConsoleView: View {
                         specRow("目标刷新率", String(format: "%.0f Hz", resolved.refresh_rate))
                         specRow("协商编解码", "\(resolved.negotiated_codec) (\(resolved.ten_bit_color ? "10-bit" : "8-bit"))")
                         specRow("色彩空间", resolved.color_space)
-                        Spacer(minLength: 8)
-                        HStack {
-                            if let active = vm.virtualDisplayManager.activeSession {
-                                Button("销毁虚拟屏 (ID \(active.displayID))") {
-                                    vm.virtualDisplayManager.destroyVirtualDisplay()
-                                }
-                                .buttonStyle(.bordered)
-                            } else {
-                                Button("本机创建测试虚拟屏") {
-                                    vm.virtualDisplayManager.createVirtualDisplay(
-                                        from: resolved,
-                                        physicalWidthMM: vm.probedDisplay.physical_width_mm,
-                                        physicalHeightMM: vm.probedDisplay.physical_height_mm
-                                    )
-                                }
-                                .buttonStyle(.borderedProminent)
+                        Spacer(minLength: 10)
+                        if let active = vm.virtualDisplayManager.activeSession {
+                            Button("销毁当前虚拟屏 (DisplayID \(active.displayID))") {
+                                vm.virtualDisplayManager.destroyVirtualDisplay()
                             }
+                            .xuansiGlassButton()
+                        } else {
+                            Button("一键创建并挂载最佳虚拟屏") {
+                                vm.virtualDisplayManager.createVirtualDisplay(
+                                    from: resolved,
+                                    physicalWidthMM: vm.probedDisplay.physical_width_mm,
+                                    physicalHeightMM: vm.probedDisplay.physical_height_mm
+                                )
+                            }
+                            .xuansiGlassProminentButton()
                         }
                     }
-                    .padding(20)
+                    .padding(22)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .xuansiGlassCard()
                 }
@@ -476,9 +637,65 @@ struct MainConsoleView: View {
         }
     }
 
+    private var filesWorkspace: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("高速断点续传文件管理器")
+                        .font(.title2.bold())
+                    Text("256 KiB 分块并行传输 · 断线精准偏移续传 · SHA-256 完整性校验")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button {
+                    vm.pickFilesForTransfer()
+                } label: {
+                    Label("选择待传输文件", systemImage: "doc.badge.plus")
+                }
+                .xuansiGlassProminentButton()
+            }
+
+            if vm.fileQueue.isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: "arrow.up.arrow.down.circle")
+                        .font(.system(size: 40))
+                        .foregroundStyle(.secondary)
+                    Text("暂无传输任务")
+                        .font(.headline)
+                    Text("选择文件后将自动计算 SHA-256 摘要，会话建立后可直接高速加密发送。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(36)
+                .xuansiGlassCard()
+            } else {
+                ForEach(vm.fileQueue) { item in
+                    HStack {
+                        Image(systemName: "doc.fill")
+                            .foregroundStyle(.cyan)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.fileName).font(.headline)
+                            Text("\(ByteCountFormatter.string(fromByteCount: item.sizeBytes, countStyle: .file)) · SHA-256: \(item.sha256Prefix)…")
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(item.status)
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                    }
+                    .padding(16)
+                    .xuansiGlassCard(cornerRadius: 16)
+                }
+            }
+        }
+    }
+
     private var securityWorkspace: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text("系统权限与服务器设置")
+            Text("安全、权限与云端服务器设置")
                 .font(.title2.bold())
 
             VStack(alignment: .leading, spacing: 14) {
@@ -491,6 +708,7 @@ struct MainConsoleView: View {
                             NSWorkspace.shared.open(url)
                         }
                     }
+                    .xuansiGlassButton()
                 }
                 Divider()
                 HStack {
@@ -502,21 +720,79 @@ struct MainConsoleView: View {
                             NSWorkspace.shared.open(url)
                         }
                     }
+                    .xuansiGlassButton()
+                }
+                Divider()
+                HStack {
+                    Label("被控端隐私屏（物理黑屏保密模式）", systemImage: "eye.slash.fill")
+                    Spacer()
+                    Button(vm.privacyScreenManager.isEnabled ? "关闭隐私屏" : "开启隐私屏") {
+                        vm.privacyScreenManager.toggle()
+                    }
+                    .xuansiGlassButton()
                 }
                 Divider()
                 HStack {
                     Text("信令/打洞服务器")
-                    TextField("ws://127.0.0.1:21116/ws", text: $vm.serverAddress)
+                    TextField("ws://121.199.39.203:21116/ws", text: $vm.serverAddress)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(.body, design: .monospaced))
-                    Button("刷新权限状态") {
+                    Button("测试连通性") {
+                        Task { await vm.checkServerHealth() }
+                    }
+                    .xuansiGlassProminentButton()
+                }
+                Divider()
+                HStack {
+                    Picker("编码偏好", selection: $vm.preferredCodec) {
+                        Text("AV1 (硬编优先)").tag("AV1")
+                        Text("HEVC (10-bit)").tag("HEVC (10-bit)")
+                        Text("H.264 (极速兼容)").tag("H.264")
+                    }
+                    .frame(width: 240)
+                    Spacer()
+                    Picker("最高帧率", selection: $vm.targetMaxFPS) {
+                        Text("60 Hz").tag(60)
+                        Text("120 Hz").tag(120)
+                        Text("144 Hz").tag(144)
+                    }
+                    .frame(width: 180)
+                    Button("刷新权限") {
                         vm.refreshPermissions()
                     }
+                    .xuansiGlassButton()
                 }
             }
-            .padding(20)
+            .padding(22)
             .xuansiGlassCard()
         }
+    }
+
+    private var addDeviceSheet: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("添加远程设备")
+                .font(.title3.bold())
+            TextField("设备备注名 (如 公司 Mac Studio)", text: $vm.newDeviceAlias)
+                .textFieldStyle(.roundedBorder)
+            TextField("9 位设备 ID 或 IP:Port", text: $vm.newDeviceTarget)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(.body, design: .monospaced))
+            Picker("平台", selection: $vm.newDevicePlatform) {
+                Text("macOS").tag("macOS")
+                Text("Windows").tag("Windows")
+                Text("Android").tag("Android")
+            }
+            .pickerStyle(.segmented)
+            HStack {
+                Spacer()
+                Button("取消") { vm.showAddDeviceSheet = false }
+                Button("保存") { vm.addManualDevice() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(vm.newDeviceTarget.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .padding(24)
+        .frame(width: 380)
     }
 
     private func specRow(_ title: String, _ value: String) -> some View {
@@ -541,52 +817,54 @@ struct RemoteSessionPreviewView: View {
             }
             .ignoresSafeArea()
 
-            // Liquid Glass Floating Control Pill
-            HStack(spacing: 14) {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(vm.sessionStateText == "connected" ? .green : .yellow)
-                        .frame(width: 8, height: 8)
-                    Text("\(vm.activeSessionLabel) (\(vm.sessionStateText))")
-                        .font(.caption.monospaced())
-                }
-                if let spec = vm.resolvedVirtualDisplay {
-                    Text("\(spec.physical_width)×\(spec.physical_height) @ \(Int(spec.refresh_rate))Hz · \(spec.negotiated_codec)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                if showExpandedHUD {
-                    Divider().frame(height: 14)
-                    Button("发送剪贴板") { vm.syncClipboardToRemote() }
+            // Authentic macOS 26 Liquid Glass Floating Control Pill
+            LiquidGlassGroup(spacing: 12) {
+                HStack(spacing: 14) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(vm.sessionStateText == "connected" ? .green : .yellow)
+                            .frame(width: 8, height: 8)
+                        Text("\(vm.activeSessionLabel) (\(vm.sessionStateText))")
+                            .font(.caption.monospaced())
+                    }
+                    if let spec = vm.resolvedVirtualDisplay {
+                        Text("\(spec.physical_width)×\(spec.physical_height) @ \(Int(spec.refresh_rate))Hz · \(spec.negotiated_codec)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    if showExpandedHUD {
+                        Divider().frame(height: 14)
+                        Button("发送剪贴板") { vm.syncClipboardToRemote() }
+                            .buttonStyle(.plain)
+                            .font(.caption)
+                        Button(vm.privacyScreenManager.isEnabled ? "关闭隐私屏" : "开启隐私屏") {
+                            vm.privacyScreenManager.toggle()
+                        }
                         .buttonStyle(.plain)
                         .font(.caption)
-                    Button(vm.privacyScreenManager.isEnabled ? "关闭隐私屏" : "开启隐私屏") {
-                        vm.privacyScreenManager.toggle()
+                        Button("刷新虚拟屏") { vm.refreshDisplayProbe() }
+                            .buttonStyle(.plain)
+                            .font(.caption)
+                    }
+                    Button(showExpandedHUD ? "收起" : "展开") {
+                        withAnimation(.spring(duration: 0.3)) {
+                            showExpandedHUD.toggle()
+                        }
                     }
                     .buttonStyle(.plain)
-                    .font(.caption)
-                    Button("刷新虚拟屏") { vm.refreshDisplayProbe() }
-                        .buttonStyle(.plain)
-                        .font(.caption)
-                }
-                Button(showExpandedHUD ? "收起" : "展开") {
-                    withAnimation(.spring(duration: 0.3)) {
-                        showExpandedHUD.toggle()
-                    }
-                }
-                .buttonStyle(.plain)
-                .font(.caption.bold())
+                    .font(.caption.bold())
 
-                Button("断开") {
-                    vm.stopSession()
+                    Button("断开") {
+                        vm.stopSession()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .controlSize(.small)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
-                .controlSize(.small)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .xuansiGlassCapsule()
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .xuansiGlassCapsule()
             .padding(.top, 16)
         }
     }
