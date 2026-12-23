@@ -1,0 +1,79 @@
+syntax = "proto3";
+
+package xuansi.signaling.v1;
+
+// 客户端与 Rust 信令/打洞服务器之间的通信协议
+
+enum Platform {
+  PLATFORM_UNSPECIFIED = 0;
+  PLATFORM_MACOS = 1;
+  PLATFORM_WINDOWS = 2;
+  PLATFORM_ANDROID = 3;
+  PLATFORM_LINUX = 4;
+}
+
+enum CandidateKind {
+  CANDIDATE_KIND_UNSPECIFIED = 0;
+  CANDIDATE_KIND_HOST = 1;      // 局域网/本机直连地址
+  CANDIDATE_KIND_SRFLX = 2;     // STUN 反射公网地址
+  CANDIDATE_KIND_RELAY = 3;     // 加密中继地址
+}
+
+message IceCandidate {
+  string ip = 1;
+  uint32 port = 2;
+  CandidateKind kind = 3;
+  uint32 priority = 4;
+}
+
+message RegisterDeviceRequest {
+  string device_id = 1;          // 9位数字设备ID（由 Ed25519 公钥派生）
+  bytes identity_pub_key = 2;    // Ed25519 公钥 (32 bytes)
+  bytes static_x25519_key = 3;   // X25519 静态公钥 (32 bytes)
+  string device_name = 4;
+  Platform platform = 5;
+  string app_version = 6;
+  repeated IceCandidate local_candidates = 7;
+}
+
+message RegisterDeviceResponse {
+  bool accepted = 1;
+  string observed_public_ip = 2;
+  uint32 observed_public_port = 3;
+  string error_message = 4;
+}
+
+message ConnectPeerRequest {
+  string session_id = 1;
+  string target_device_id = 2;
+  string caller_device_id = 3;
+  bytes caller_static_x25519_key = 4;
+  repeated IceCandidate caller_candidates = 5;
+}
+
+message ConnectPeerOffer {
+  string session_id = 1;
+  string caller_device_id = 2;
+  bytes caller_static_x25519_key = 3;
+  repeated IceCandidate caller_candidates = 4;
+  uint64 punch_at_unix_ms = 5;   // 协调双方同步发起 UDP 打洞的时间戳
+}
+
+message ConnectPeerAnswer {
+  string session_id = 1;
+  bool accepted = 2;
+  repeated IceCandidate callee_candidates = 3;
+  string relay_token = 4;        // 若 P2P 失败时的加密中继凭证
+  string relay_endpoint = 5;
+  string reject_reason = 6;
+}
+
+message SignalingEnvelope {
+  oneof payload {
+    RegisterDeviceRequest register_request = 1;
+    RegisterDeviceResponse register_response = 2;
+    ConnectPeerRequest connect_request = 3;
+    ConnectPeerOffer connect_offer = 4;
+    ConnectPeerAnswer connect_answer = 5;
+  }
+}

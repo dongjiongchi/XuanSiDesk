@@ -1,0 +1,61 @@
+syntax = "proto3";
+
+package xuansi.control.v1;
+
+// 会话内控制通道协议：键鼠输入、剪贴板、权限与系统指令
+
+enum MouseButton {
+  MOUSE_BUTTON_UNSPECIFIED = 0;
+  MOUSE_BUTTON_LEFT = 1;
+  MOUSE_BUTTON_RIGHT = 2;
+  MOUSE_BUTTON_MIDDLE = 3;
+  MOUSE_BUTTON_BACK = 4;
+  MOUSE_BUTTON_FORWARD = 5;
+}
+
+message MouseEvent {
+  bool is_relative = 1;       // false = 绝对归一化坐标 [0.0, 1.0], true = 相对位移（FPS/游戏）
+  float x = 2;
+  float y = 3;
+  float wheel_delta_x = 4;
+  float wheel_delta_y = 5;
+  MouseButton button = 6;
+  bool pressed = 7;
+  bool has_button_action = 8;
+}
+
+message KeyboardEvent {
+  uint32 key_code = 1;        // USB HID Usage ID，跨平台统一键码
+  bool pressed = 2;
+  uint32 modifiers = 3;       // bitmask: Shift(1) Ctrl(2) Alt(4) Meta(8)
+}
+
+message ClipboardSync {
+  string mime_type = 1;       // text/plain, image/png, text/html
+  bytes content = 2;
+  uint64 sequence = 3;
+}
+
+enum SystemActionKind {
+  SYSTEM_ACTION_UNSPECIFIED = 0;
+  SYSTEM_ACTION_LOCK_SCREEN = 1;
+  SYSTEM_ACTION_TOGGLE_PRIVACY_SCREEN = 2;
+  SYSTEM_ACTION_CTRL_ALT_DEL = 3;
+  SYSTEM_ACTION_REBOOT = 4;
+  SYSTEM_ACTION_REQUEST_KEYFRAME = 5;
+}
+
+message SystemAction {
+  SystemActionKind kind = 1;
+  bool flag = 2;
+}
+
+message ControlMessage {
+  uint64 timestamp_us = 1;
+  oneof payload {
+    MouseEvent mouse = 2;
+    KeyboardEvent keyboard = 3;
+    ClipboardSync clipboard = 4;
+    SystemAction system_action = 5;
+  }
+}

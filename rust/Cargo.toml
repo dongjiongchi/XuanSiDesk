@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/xuansi-proto",
+    "crates/xuansi-crypto",
+    "crates/xuansi-net",
+    "crates/xuansi-core",
+    "crates/xuansi-server",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "1.0"
+axum = { version = "0.7", features = ["ws"] }
+blake3 = "1.5"
+bytes = "1.7"
+chacha20poly1305 = "0.10"
+dashmap = "6.1"
+ed25519-dalek = { version = "2.1", features = ["rand_core"] }
+prost = "0.13"
+prost-build = "0.13"
+rand = "0.8"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tokio = { version = "1.41", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+x25519-dalek = { version = "2.0", features = ["static_secrets"] }

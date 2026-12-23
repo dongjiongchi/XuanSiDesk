@@ -1,0 +1,38 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
+
+# Rust
+/rust/target/
+**/*.rs.bk
+Cargo.lock
+
+# macOS / Xcode
+apps/macos/DerivedData/
+apps/macos/build/
+apps/macos/.build/
+*.xcuserdata
+*.xcscmblueprint
+
+# Windows / .NET
+apps/windows/**/bin/
+apps/windows/**/obj/
+apps/windows/.vs/
+*.user
+
+# Android / Gradle
+apps/android/.gradle/
+apps/android/**/build/
+apps/android/local.properties
+*.apk
+*.aab
+
+# Secrets & Logs
+*.env
+*.pem
+*.key
+*.log
+BuildArtifacts/

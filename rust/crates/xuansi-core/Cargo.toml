@@ -1,0 +1,15 @@
+[package]
+name = "xuansi-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+xuansi-crypto = { path = "../xuansi-crypto" }
+xuansi-net = { path = "../xuansi-net" }
+xuansi-proto = { path = "../xuansi-proto" }

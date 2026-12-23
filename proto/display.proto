@@ -1,0 +1,59 @@
+syntax = "proto3";
+
+package xuansi.display.v1;
+
+// 主控端显示器参数嗅探与被控端自适应虚拟显示器协商协议
+
+enum ColorSpace {
+  COLOR_SPACE_UNSPECIFIED = 0;
+  COLOR_SPACE_SRGB = 1;
+  COLOR_SPACE_DISPLAY_P3 = 2;
+  COLOR_SPACE_ADOBE_RGB = 3;
+  COLOR_SPACE_REC709 = 4;
+  COLOR_SPACE_DCI_P3 = 5;
+  COLOR_SPACE_REC2020 = 6;
+}
+
+enum VideoCodec {
+  VIDEO_CODEC_UNSPECIFIED = 0;
+  VIDEO_CODEC_H264 = 1;
+  VIDEO_CODEC_HEVC = 2;
+  VIDEO_CODEC_AV1 = 3;
+}
+
+message DisplayCapabilityProfile {
+  uint32 physical_width = 1;       // 物理像素宽（最高 3840）
+  uint32 physical_height = 2;      // 物理像素高（最高 2160）
+  uint32 logical_width = 3;        // 逻辑分辨率宽
+  uint32 logical_height = 4;       // 逻辑分辨率高
+  float scale_factor = 5;          // 缩放比例 (1.0 / 1.5 / 2.0 / 3.0)
+  double max_refresh_rate = 6;     // 最大刷新率（最高 144.0）
+  uint32 ppi = 7;                  // 物理 PPI
+  double physical_width_mm = 8;    // 物理宽度 (mm)
+  double physical_height_mm = 9;   // 物理高度 (mm)
+  ColorSpace color_space = 10;     // 色彩空间
+  bool hdr_supported = 11;         // 是否支持 HDR / 10-bit
+  bool is_hidpi = 12;              // 是否启用 HiDPI
+  repeated VideoCodec supported_decoders = 13;
+}
+
+message VirtualDisplayRequest {
+  bool enable_virtual_display = 1;
+  DisplayCapabilityProfile controller_display = 2;
+  bool prefer_privacy_screen = 3;
+  uint32 target_fps_cap = 4;       // 0 表示自动匹配，最高 144
+}
+
+message ResolvedVirtualDisplaySpec {
+  bool active = 1;
+  uint32 display_id = 2;
+  uint32 logical_width = 3;
+  uint32 logical_height = 4;
+  uint32 physical_width = 5;
+  uint32 physical_height = 6;
+  double refresh_rate = 7;
+  bool hi_dpi = 8;
+  ColorSpace color_space = 9;
+  VideoCodec negotiated_codec = 10;
+  bool ten_bit_color = 11;
+}

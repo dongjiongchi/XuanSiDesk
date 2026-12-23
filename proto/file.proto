@@ -1,0 +1,43 @@
+syntax = "proto3";
+
+package xuansi.file.v1;
+
+// 高速分块文件传输协议（支持断点续传与 SHA-256 校验）
+
+message FileTransferInit {
+  string transfer_id = 1;
+  string file_name = 2;
+  string target_dir = 3;
+  uint64 total_size = 4;
+  uint32 chunk_size = 5;
+  bytes sha256 = 6;
+}
+
+message FileTransferResume {
+  string transfer_id = 1;
+  uint64 accepted_offset = 2;
+  bool accepted = 3;
+  string error_message = 4;
+}
+
+message FileChunk {
+  string transfer_id = 1;
+  uint64 offset = 2;
+  bytes data = 3;
+  bool is_last = 4;
+}
+
+message FileTransferComplete {
+  string transfer_id = 1;
+  bool verified = 2;
+  string error_message = 3;
+}
+
+message FileMessage {
+  oneof payload {
+    FileTransferInit init = 1;
+    FileTransferResume resume = 2;
+    FileChunk chunk = 3;
+    FileTransferComplete complete = 4;
+  }
+}
