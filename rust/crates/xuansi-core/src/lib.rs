@@ -1,3 +1,5 @@
+pub mod session;
+
 use serde::{Deserialize, Serialize};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;

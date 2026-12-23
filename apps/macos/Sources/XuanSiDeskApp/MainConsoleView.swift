@@ -33,9 +33,18 @@ final class AppViewModel: ObservableObject {
     @Published var resolvedVirtualDisplay: ResolvedVirtualDisplayDTO?
     @Published var isSessionPresented: Bool = false
     @Published var activeSessionLabel: String = ""
+    @Published var sessionStateText: String = "未连接"
+    @Published var isHostListening: Bool = false
     @Published var copiedToast: Bool = false
     @Published var hasScreenRecordingPermission: Bool = false
     @Published var hasAccessibilityPermission: Bool = false
+
+    let frameStore = FrameSurfaceStore()
+    private var controllerSession: LiveSessionBridge?
+    private var hostSession: LiveSessionBridge?
+    private var capturePipeline: ScreenCapturePipeline?
+    private var hardwareEncoder: HardwareVideoEncoder?
+    private var hardwareDecoder: HardwareVideoDecoder?
 
     init() {
         let probed = DisplayProber.probeMainDisplay()
@@ -72,13 +81,125 @@ final class AppViewModel: ObservableObject {
         hasAccessibilityPermission = AXIsProcessTrusted()
     }
 
+    func toggleHostListener() {
+        if isHostListening {
+            capturePipeline?.stop()
+            capturePipeline = nil
+            hardwareEncoder = nil
+            hostSession?.close()
+            hostSession = nil
+            isHostListening = false
+            return
+        }
+
+        let targetDisplayID = virtualDisplayManager.activeSession?.displayID
+        let spec = resolvedVirtualDisplay
+        let width = Int32(spec?.physical_width ?? 1920)
+        let height = Int32(spec?.physical_height ?? 1080)
+        let fps = spec?.refresh_rate ?? 60.0
+
+        let bridge = LiveSessionBridge(
+            onVideoFrame: { _, _, _, _ in },
+            onControlJSON: { json in
+                InputAndClipboardManager.handleIncomingControlJSON(json, targetDisplayID: targetDisplayID)
+            },
+            onStateChange: { [weak self] state in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if state == "connected" {
+                        self.startHostCaptureAndEncode(displayID: targetDisplayID, width: width, height: height, fps: fps)
+                    }
+                }
+            }
+        )
+        bridge.startHostListener(bindAddr: "0.0.0.0:21118")
+        self.hostSession = bridge
+        self.isHostListening = true
+    }
+
+    private func startHostCaptureAndEncode(displayID: CGDirectDisplayID?, width: Int32, height: Int32, fps: Double) {
+        guard let hostSession else { return }
+        let encoder = HardwareVideoEncoder(
+            width: width,
+            height: height,
+            fps: fps,
+            useHEVC: true
+        ) { [weak hostSession] encodedData, isKeyframe, tsUs in
+            hostSession?.sendVideoFrame(codec: 2, isKeyframe: isKeyframe, timestampUs: tsUs, data: encodedData, enableFEC: true)
+        }
+        self.hardwareEncoder = encoder
+
+        let capture = ScreenCapturePipeline { [weak encoder] pixelBuffer, tsUs in
+            encoder?.encode(pixelBuffer: pixelBuffer, timestampUs: tsUs)
+        }
+        self.capturePipeline = capture
+        Task {
+            try? await capture.startCapturing(
+                targetDisplayID: displayID,
+                width: Int(width),
+                height: Int(height),
+                fps: fps
+            )
+        }
+    }
+
     func startSession() {
         let parsed = core.parseTarget(targetInput)
         parsedTarget = parsed
         guard parsed.ok, let value = parsed.value else { return }
         let modeLabel = parsed.kind == "device_id" ? "P2P 打洞" : "IP 直连"
         activeSessionLabel = "\(modeLabel) · \(value)"
+        sessionStateText = "握手中"
+
+        let store = self.frameStore
+        let decoder = HardwareVideoDecoder { pixelBuffer in
+            store.update(pixelBuffer)
+        }
+        self.hardwareDecoder = decoder
+
+        let bridge = LiveSessionBridge(
+            onVideoFrame: { [weak decoder] codec, _, _, data in
+                decoder?.decodeAnnexB(data: data, isHEVC: codec == 2)
+            },
+            onControlJSON: { json in
+                InputAndClipboardManager.handleIncomingControlJSON(json, targetDisplayID: nil)
+            },
+            onStateChange: { [weak self] state in
+                Task { @MainActor in
+                    self?.sessionStateText = state
+                }
+            }
+        )
+        if parsed.kind == "direct_ip" {
+            bridge.connectDirect(peerAddr: value)
+        }
+        self.controllerSession = bridge
         isSessionPresented = true
+    }
+
+    func sendMouseEvent(action: String, x: Double, y: Double, pressed: Bool) {
+        let payload = RemoteControlPayload(type: "mouse", action: action, x: x, y: y, pressed: pressed, keyCode: nil, text: nil)
+        if let data = try? JSONEncoder().encode(payload),
+           let json = String(data: data, encoding: .utf8) {
+            controllerSession?.sendControlJSON(json)
+        }
+    }
+
+    func syncClipboardToRemote() {
+        guard let text = NSPasteboard.general.string(forType: .string) else { return }
+        let payload = RemoteControlPayload(type: "clipboard", action: nil, x: nil, y: nil, pressed: nil, keyCode: nil, text: text)
+        if let data = try? JSONEncoder().encode(payload),
+           let json = String(data: data, encoding: .utf8) {
+            controllerSession?.sendControlJSON(json)
+        }
+    }
+
+    func stopSession() {
+        controllerSession?.close()
+        controllerSession = nil
+        hardwareDecoder = nil
+        isSessionPresented = false
+        sessionStateText = "未连接"
     }
 }
 
@@ -165,9 +286,10 @@ struct MainConsoleView: View {
                             vm.copyDeviceID()
                         }
                         .buttonStyle(.borderedProminent)
-                        Text("Ed25519 派生 · E2EE 已启用")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        Button(vm.isHostListening ? "停止被控监听" : "开启被控监听 (:21118)") {
+                            vm.toggleHostListener()
+                        }
+                        .buttonStyle(.bordered)
                     }
                 }
                 .padding(20)
@@ -347,26 +469,18 @@ struct RemoteSessionPreviewView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            Color.black.ignoresSafeArea()
-
-            VStack(spacing: 12) {
-                Image(systemName: "display")
-                    .font(.system(size: 54))
-                    .foregroundStyle(.white.opacity(0.35))
-                Text("沉浸式远控画布 (Metal 零拷贝视口)")
-                    .font(.headline)
-                    .foregroundStyle(.white.opacity(0.85))
-                Text(vm.activeSessionLabel)
-                    .font(.subheadline.monospaced())
-                    .foregroundStyle(.white.opacity(0.6))
+            MetalVideoView(frameStore: vm.frameStore) { action, x, y, pressed in
+                vm.sendMouseEvent(action: action, x: x, y: y, pressed: pressed)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea()
 
             // Liquid Glass Floating Control Pill
             HStack(spacing: 14) {
                 HStack(spacing: 6) {
-                    Circle().fill(.green).frame(width: 8, height: 8)
-                    Text(vm.activeSessionLabel)
+                    Circle()
+                        .fill(vm.sessionStateText == "connected" ? .green : .yellow)
+                        .frame(width: 8, height: 8)
+                    Text("\(vm.activeSessionLabel) (\(vm.sessionStateText))")
                         .font(.caption.monospaced())
                 }
                 if let spec = vm.resolvedVirtualDisplay {
@@ -376,10 +490,10 @@ struct RemoteSessionPreviewView: View {
                 }
                 if showExpandedHUD {
                     Divider().frame(height: 14)
-                    Button("虚拟屏") { vm.refreshDisplayProbe() }
+                    Button("发送剪贴板") { vm.syncClipboardToRemote() }
                         .buttonStyle(.plain)
                         .font(.caption)
-                    Button("隐私屏") {}
+                    Button("刷新虚拟屏") { vm.refreshDisplayProbe() }
                         .buttonStyle(.plain)
                         .font(.caption)
                 }
@@ -392,7 +506,7 @@ struct RemoteSessionPreviewView: View {
                 .font(.caption.bold())
 
                 Button("断开") {
-                    vm.isSessionPresented = false
+                    vm.stopSession()
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.red)

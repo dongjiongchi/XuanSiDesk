@@ -5,8 +5,10 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+bytes.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 x25519-dalek.workspace = true
 xuansi-crypto = { path = "../xuansi-crypto" }
+xuansi-proto = { path = "../xuansi-proto" }

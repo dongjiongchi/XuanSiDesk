@@ -1,3 +1,4 @@
+pub mod media;
 pub mod transport;
 
 use serde::{Deserialize, Serialize};
