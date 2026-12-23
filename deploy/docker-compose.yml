@@ -1,0 +1,13 @@
+services:
+  xuansi-server:
+    build:
+      context: ..
+      dockerfile: rust/Dockerfile
+    image: xuansi-server:0.1.0
+    container_name: xuansi-server
+    restart: unless-stopped
+    ports:
+      - "21116:21116/tcp" # HTTP/WebSocket Signaling & /health
+      - "21117:21117/udp" # STUN Public Reflection & Zero-Trust Encrypted Relay
+    environment:
+      - RUST_LOG=xuansi_server=info
