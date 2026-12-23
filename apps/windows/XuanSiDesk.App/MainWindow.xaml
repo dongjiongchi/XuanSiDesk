@@ -1,0 +1,133 @@
+<Window
+    x:Class="XuanSiDesk.App.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="悬丝桌面 XuanSiDesk">
+
+    <Window.SystemBackdrop>
+        <MicaBackdrop Kind="BaseAlt" />
+    </Window.SystemBackdrop>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="36" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Fluent Design 2 Custom Title Bar -->
+        <Grid x:Name="AppTitleBar" Grid.Row="0" Padding="16,0">
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <FontIcon Glyph="&#xE7F4;" FontSize="14" />
+                <TextBlock Text="悬丝桌面 · XuanSiDesk" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold" />
+            </StackPanel>
+        </Grid>
+
+        <NavigationView
+            x:Name="NavView"
+            Grid.Row="1"
+            IsBackButtonVisible="Collapsed"
+            IsSettingsVisible="False"
+            PaneDisplayMode="Left"
+            OpenPaneLength="210">
+            <NavigationView.MenuItems>
+                <NavigationViewItem Content="快速连接" Tag="connect" IsSelected="True">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE703;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="虚拟屏引擎 (IddCx)" Tag="vdisplay">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE7F4;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Content="安全与设置" Tag="settings">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE72E;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+            </NavigationView.MenuItems>
+
+            <ScrollViewer Padding="28">
+                <StackPanel Spacing="20" MaxWidth="920">
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="悬丝桌面" Style="{StaticResource TitleLargeTextBlockStyle}" />
+                        <TextBlock Text="端到端加密 · 默认 P2P 打洞 · 最高 4K @ 144Hz · Fluent Design 2"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+
+                    <Grid ColumnSpacing="18">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <!-- Local Device Identity Card -->
+                        <Border Grid.Column="0"
+                                Padding="20"
+                                CornerRadius="12"
+                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1">
+                            <StackPanel Spacing="12">
+                                <TextBlock Text="本机设备 ID" Style="{StaticResource SubtitleTextBlockStyle}" />
+                                <TextBlock x:Name="DeviceIdText"
+                                           Text="--- --- ---"
+                                           FontFamily="Cascadia Mono, Consolas"
+                                           FontSize="30"
+                                           FontWeight="SemiBold"
+                                           IsTextSelectionEnabled="True" />
+                                <StackPanel Orientation="Horizontal" Spacing="10">
+                                    <Button Content="复制 ID" Style="{StaticResource AccentButtonStyle}" Click="OnCopyDeviceIdClick" />
+                                    <Button x:Name="HostListenButton" Content="开启被控监听 (:21118)" Click="OnToggleHostListenClick" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Smart Connect Card -->
+                        <Border Grid.Column="1"
+                                Padding="20"
+                                CornerRadius="12"
+                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1">
+                            <StackPanel Spacing="12">
+                                <TextBlock Text="连接远程设备" Style="{StaticResource SubtitleTextBlockStyle}" />
+                                <TextBox x:Name="TargetInputBox"
+                                         PlaceholderText="输入 9 位设备 ID 或 IP 地址 (如 192.168.1.50)"
+                                         TextChanged="OnTargetInputChanged" />
+                                <TextBlock x:Name="TargetHintText"
+                                           Text="自动识别 ID 打洞直连或 IP 零服务器直连"
+                                           Style="{StaticResource CaptionTextBlockStyle}"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <CheckBox x:Name="AutoVirtualDisplayCheck" Content="自动匹配最佳虚拟屏" IsChecked="True" />
+                                    <Button x:Name="ConnectButton"
+                                            Content="立即连接"
+                                            Style="{StaticResource AccentButtonStyle}"
+                                            IsEnabled="False"
+                                            Click="OnConnectClick" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+
+                    <!-- Windows Virtual Display Capability Summary -->
+                    <Border Padding="20"
+                            CornerRadius="12"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1">
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="Windows 虚拟屏与显卡管线状态 (IddCx + DXGI DD + NVENC/AMF/QSV)"
+                                       Style="{StaticResource SubtitleTextBlockStyle}" />
+                            <TextBlock x:Name="DisplaySummaryText"
+                                       Text="正在探测本机显示器参数..."
+                                       FontFamily="Cascadia Mono, Consolas"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+        </NavigationView>
+    </Grid>
+</Window>

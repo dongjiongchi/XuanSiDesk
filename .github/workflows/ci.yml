@@ -7,7 +7,7 @@ on:
     branches: [ main ]
 
 jobs:
-  rust-check:
+  rust-workspace:
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -25,3 +25,35 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+
+  macos-app:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install protoc
+        run: brew install protobuf
+      - name: Build xuansi-core staticlib
+        working-directory: rust
+        run: cargo build -p xuansi-core --release
+      - name: Build macOS SwiftUI App
+        working-directory: apps/macos
+        run: swift build
+
+  windows-app:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+      - name: Install protoc
+        run: choco install protoc -y
+      - name: Build xuansi_core.dll
+        working-directory: rust
+        run: cargo build -p xuansi-core --release
+      - name: Build Windows CoreBridge & WinUI 3 App
+        working-directory: apps/windows
+        run: dotnet build XuanSiDesk.sln -c Release -p:Platform=x64
