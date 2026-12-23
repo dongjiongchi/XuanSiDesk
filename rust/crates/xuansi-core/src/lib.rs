@@ -1,3 +1,4 @@
+pub mod file_transfer;
 pub mod session;
 
 use serde::{Deserialize, Serialize};

@@ -5,6 +5,7 @@ import SwiftUI
 
 enum SidebarTab: String, CaseIterable, Identifiable {
     case connect = "快速连接"
+    case devices = "我的设备"
     case virtualDisplay = "虚拟屏引擎"
     case security = "权限与安全"
 
@@ -13,6 +14,7 @@ enum SidebarTab: String, CaseIterable, Identifiable {
     var systemImage: String {
         switch self {
         case .connect: return "bolt.horizontal.circle"
+        case .devices: return "desktopcomputer"
         case .virtualDisplay: return "display.2"
         case .security: return "lock.shield"
         }
@@ -23,6 +25,8 @@ enum SidebarTab: String, CaseIterable, Identifiable {
 final class AppViewModel: ObservableObject {
     let core = XuanSiCoreBridge()
     let virtualDisplayManager = VirtualDisplayManager()
+    let privacyScreenManager = PrivacyScreenManager()
+    let addressBook = DeviceAddressBook()
 
     @Published var selectedTab: SidebarTab = .connect
     @Published var targetInput: String = ""
@@ -173,6 +177,7 @@ final class AppViewModel: ObservableObject {
         if parsed.kind == "direct_ip" {
             bridge.connectDirect(peerAddr: value)
         }
+        addressBook.addOrUpdate(alias: value, target: value)
         self.controllerSession = bridge
         isSessionPresented = true
     }
@@ -232,6 +237,8 @@ struct MainConsoleView: View {
                         switch vm.selectedTab {
                         case .connect:
                             connectWorkspace
+                        case .devices:
+                            devicesWorkspace
                         case .virtualDisplay:
                             virtualDisplayWorkspace
                         case .security:
@@ -336,6 +343,66 @@ struct MainConsoleView: View {
                 .padding(20)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .xuansiGlassCard()
+            }
+        }
+    }
+
+    private var devicesWorkspace: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("我的设备通讯录")
+                .font(.title2.bold())
+
+            if vm.addressBook.devices.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "desktopcomputer")
+                        .font(.system(size: 36))
+                        .foregroundStyle(.secondary)
+                    Text("暂无已保存设备")
+                        .font(.headline)
+                    Text("发起连接后设备将自动保存至本地通讯录，支持一键收藏与快速重连。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(32)
+                .xuansiGlassCard()
+            } else {
+                ForEach(vm.addressBook.devices) { device in
+                    HStack {
+                        Button {
+                            vm.addressBook.toggleFavorite(id: device.id)
+                        } label: {
+                            Image(systemName: device.isFavorite ? "star.fill" : "star")
+                                .foregroundStyle(device.isFavorite ? .yellow : .secondary)
+                        }
+                        .buttonStyle(.plain)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(device.alias)
+                                .font(.headline)
+                            Text("\(device.platform) · \(device.target)")
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("连接") {
+                            vm.updateTargetInput(device.target)
+                            vm.startSession()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+
+                        Button(role: .destructive) {
+                            vm.addressBook.remove(id: device.id)
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    .padding(16)
+                    .xuansiGlassCard(cornerRadius: 16)
+                }
             }
         }
     }
@@ -493,6 +560,11 @@ struct RemoteSessionPreviewView: View {
                     Button("发送剪贴板") { vm.syncClipboardToRemote() }
                         .buttonStyle(.plain)
                         .font(.caption)
+                    Button(vm.privacyScreenManager.isEnabled ? "关闭隐私屏" : "开启隐私屏") {
+                        vm.privacyScreenManager.toggle()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption)
                     Button("刷新虚拟屏") { vm.refreshDisplayProbe() }
                         .buttonStyle(.plain)
                         .font(.caption)
